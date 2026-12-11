@@ -3,9 +3,11 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
+import 'package:mornye/models/download_history.dart';
 import 'package:mornye/models/track.dart';
 import 'package:mornye/models/unified_library_item.dart';
 import 'package:mornye/services/csv_import_service.dart';
+import 'package:mornye/services/history_database.dart';
 import 'package:mornye/services/library_database.dart';
 import 'package:mornye/services/m3u_playlist_service.dart';
 import 'package:mornye/utils/file_access.dart';
@@ -235,6 +237,9 @@ List<LocalLibraryItem> sortFolderItems(List<LocalLibraryItem> items) {
 Track _localTrack(LocalLibraryItem item) =>
     UnifiedLibraryItem.fromLocalLibrary(item).toTrack();
 
+Track _historyTrack(DownloadHistoryItem item) =>
+    UnifiedLibraryItem.fromDownloadHistory(item).toTrack();
+
 /// The Library's folders with at least one visible track.
 Future<List<LibraryFolder>> loadLibraryFolders(LibraryDatabase library) async {
   final rows = await library.getFilePathRows();
@@ -411,13 +416,14 @@ List<String?> _matchPaths(
   ];
 }
 
-/// The playlist for [entries]: each entry's Library file by path, else by
-/// ISRC or title and artist. Entries without a local file keep the file's
-/// own metadata, so they can still be downloaded.
+/// The playlist for [entries]: each entry's Library or downloaded file by path,
+/// else by ISRC or title and artist. Entries without a local file keep the
+/// file's own metadata, so they can still be downloaded.
 Future<({List<Track> tracks, int matched})> matchPlaylistImport(
   List<PlaylistImportEntry> entries,
-  LibraryDatabase library,
-) async {
+  LibraryDatabase library, {
+  HistoryDatabase? history,
+}) async {
   final ids = List<String?>.filled(entries.length, null);
   if (entries.any((entry) => entry.path != null)) {
     final rows = await library.getFilePathRows();
@@ -433,7 +439,7 @@ Future<({List<Track> tracks, int matched})> matchPlaylistImport(
     for (var i = 0; i < entries.length; i++)
       if (rows[i] == null) i,
   ];
-  final byPath = entries.length - pending.length;
+  var byPath = entries.length - pending.length;
   final found = await library.findExistingBatch([
     for (final i in pending)
       LocalLibraryBatchLookupRequest(
@@ -465,15 +471,95 @@ Future<({List<Track> tracks, int matched})> matchPlaylistImport(
       rows[numbered[j]] = retried[j];
     }
   }
+  final historyRows = List<Map<String, dynamic>?>.filled(entries.length, null);
+  if (history != null) {
+    final historyPending = [
+      for (var i = 0; i < entries.length; i++)
+        if (rows[i] == null) i,
+    ];
+    if (historyPending.isNotEmpty &&
+        historyPending.any((i) => entries[i].path != null)) {
+      final pathRows = await history.getFilePathRows();
+      if (pathRows.isNotEmpty) {
+        final paths = [for (final i in historyPending) entries[i].path];
+        final matchedIds = await compute(_matchPaths, (
+          rows: pathRows,
+          paths: paths,
+        ));
+        final historyById = await history.getByIds(matchedIds.nonNulls.toSet());
+        for (var j = 0; j < historyPending.length; j++) {
+          final id = matchedIds[j];
+          if (id != null && historyById[id] != null) {
+            historyRows[historyPending[j]] = historyById[id];
+            byPath++;
+          }
+        }
+      }
+    }
+    final remaining = [
+      for (final i in historyPending)
+        if (historyRows[i] == null) i,
+    ];
+    if (remaining.isNotEmpty) {
+      final foundHistory = await history.findExistingTracks([
+        for (final i in remaining)
+          HistoryLookupRequest(
+            spotifyId: '',
+            isrc: entries[i].track.isrc,
+            trackName: entries[i].track.name,
+            artistName: entries[i].track.artistName,
+          ),
+      ]);
+      for (var j = 0; j < remaining.length; j++) {
+        historyRows[remaining[j]] = foundHistory[j];
+      }
+    }
+    final retryRequests = <int, HistoryLookupRequest>{};
+    for (final i in remaining) {
+      if (historyRows[i] != null) continue;
+      final track = entries[i].track;
+      final stripped = _withoutPosition(track.name);
+      if (stripped != track.name) {
+        retryRequests[i] = HistoryLookupRequest(
+          spotifyId: '',
+          trackName: stripped,
+          artistName: track.artistName,
+        );
+      } else if (entries[i].path != null &&
+          track.artistName.isNotEmpty &&
+          track.artistName != 'Unknown Artist') {
+        // M3U lines without EXTINF using "Title - Artist" filenames parse with
+        // artist and title swapped; retry in the reverse order.
+        retryRequests[i] = HistoryLookupRequest(
+          spotifyId: '',
+          trackName: track.artistName,
+          artistName: track.name,
+        );
+      }
+    }
+    if (retryRequests.isNotEmpty) {
+      final retryIndexes = retryRequests.keys.toList(growable: false);
+      final retriedHistory = await history.findExistingTracks([
+        for (final i in retryIndexes) retryRequests[i]!,
+      ]);
+      for (var j = 0; j < retryIndexes.length; j++) {
+        historyRows[retryIndexes[j]] = retriedHistory[j];
+      }
+    }
+  }
   var matched = 0;
   final tracks = <Track>[];
   for (var i = 0; i < entries.length; i++) {
     final row = rows[i];
-    if (row == null) {
-      tracks.add(entries[i].track);
-    } else {
+    final historyRow = historyRows[i];
+    if (row != null) {
       matched++;
       tracks.add(_localTrack(LocalLibraryItem.fromJson(row)));
+    } else if (historyRow != null) {
+      matched++;
+      tracks.add(_historyTrack(DownloadHistoryItem.fromJson(historyRow)));
+    } else {
+      tracks.add(entries[i].track);
     }
   }
   _log.i(
@@ -482,7 +568,8 @@ Future<({List<Track> tracks, int matched})> matchPlaylistImport(
   );
   final unmatchedPaths = [
     for (var i = 0; i < entries.length; i++)
-      if (rows[i] == null && entries[i].path != null) entries[i].path!,
+      if (rows[i] == null && historyRows[i] == null && entries[i].path != null)
+        entries[i].path!,
   ];
   if (unmatchedPaths.isNotEmpty) {
     _log.i(

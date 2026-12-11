@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/providers/library_collections_provider.dart';
+import 'package:mornye/services/history_database.dart';
 import 'package:mornye/services/library_database.dart';
 import 'package:mornye/services/playlist_sources.dart';
 import 'package:mornye/theme/mornye_icons.dart';
@@ -188,7 +189,11 @@ Future<void> _importFile(BuildContext context, WidgetRef ref) async {
 
   final notifier = ref.read(libraryCollectionsProvider.notifier);
   final imported = await _guardCreate(context, () async {
-    final match = await matchPlaylistImport(entries, LibraryDatabase.instance);
+    final match = await matchPlaylistImport(
+      entries,
+      LibraryDatabase.instance,
+      history: HistoryDatabase.instance,
+    );
     final id = await notifier.createPlaylist(name);
     final result = await notifier.addTracksToPlaylist(
       id,

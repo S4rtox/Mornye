@@ -465,6 +465,22 @@ class HistoryDatabase {
     return rows;
   }
 
+  /// The id and file path of every download, for matching imported playlists
+  /// without decoding whole rows.
+  Future<List<({String id, String sourceId, String filePath})>>
+  getFilePathRows() async {
+    final db = await database;
+    final rows = await db.query('history', columns: const ['id', 'file_path']);
+    return [
+      for (final row in rows)
+        (
+          id: row['id'] as String,
+          sourceId: '',
+          filePath: row['file_path'] as String? ?? '',
+        ),
+    ];
+  }
+
   Future<Map<String, dynamic>?> findByFilePath(String filePath) =>
       _findByPathKeys(buildPathMatchKeys(filePath).toList(growable: false));
 

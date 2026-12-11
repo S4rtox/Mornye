@@ -2,7 +2,9 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:mornye/models/track.dart';
+import 'package:mornye/services/history_database.dart';
 import 'package:mornye/services/library_database.dart';
 import 'package:mornye/services/playlist_sources.dart';
 
@@ -59,6 +61,67 @@ class _Library extends Fake implements LibraryDatabase {
   @override
   Future<List<Map<String, dynamic>?>> findExistingBatch(
     List<LocalLibraryBatchLookupRequest> requests,
+  ) async {
+    lookups.addAll(requests);
+    return [
+      for (final request in requests)
+        rows
+            .where(
+              (row) =>
+                  row['trackName'] == request.trackName &&
+                  row['artistName'] == request.artistName,
+            )
+            .firstOrNull,
+    ];
+  }
+}
+
+Map<String, dynamic> _historyRow(
+  String id,
+  String filePath, {
+  String title = 'Song',
+  String artist = 'Artist',
+  String album = 'Album',
+  String? spotifyId,
+}) => {
+  'id': id,
+  'trackName': title,
+  'artistName': artist,
+  'albumName': album,
+  'filePath': filePath,
+  'service': 'deezer',
+  'downloadedAt': '2026-10-01T00:00:00.000',
+  'spotifyId': ?spotifyId,
+};
+
+class _History extends Fake implements HistoryDatabase {
+  _History(this.rows);
+
+  final List<Map<String, dynamic>> rows;
+  final lookups = <HistoryLookupRequest>[];
+
+  @override
+  Future<List<({String id, String sourceId, String filePath})>>
+  getFilePathRows() async => [
+    for (final row in rows)
+      (
+        id: row['id'] as String,
+        sourceId: '',
+        filePath: row['filePath'] as String,
+      ),
+  ];
+
+  @override
+  Future<Map<String, Map<String, dynamic>>> getByIds(
+    Iterable<String> ids,
+  ) async => {
+    for (final row in rows)
+      if (ids.contains(row['id'])) row['id'] as String: row,
+  };
+
+  @override
+  Future<List<Map<String, dynamic>?>> findExistingTracks(
+    List<HistoryLookupRequest> requests,
   ) async {
     lookups.addAll(requests);
     return [
@@ -182,7 +245,7 @@ void main() {
     ]);
 
     final folder = await libraryFolderTree('/music/A/', library);
-    expect((folder.name, folder.path), ('A', '/music/A'));
+    expect((folder.name, folder.path), ('A', p.normalize('/music/A')));
     expect(folder.ids, ['deep', 'top-b', 'top-a']);
     expect(
       [
@@ -367,6 +430,69 @@ void main() {
           'Song',
           'Song',
           'Missing',
+        ],
+      );
+    },
+  );
+
+  test(
+    'imports match relative and absolute paths against download history',
+    () async {
+      final library = _Library(const []);
+      final history = _History([
+        _historyRow(
+          'dl-1',
+          r'C:\Users\Ultim\Downloads\mornye\Medicine - Sasuke Haraguchi.flac',
+          title: 'Medicine',
+          artist: 'Sasuke Haraguchi',
+          spotifyId: 'sp-1',
+        ),
+        _historyRow(
+          'dl-2',
+          r'C:\Users\Ultim\Downloads\mornye\Albums\Monoe\Undone\Undone - Monoe.m4a',
+          title: 'Undone',
+          artist: 'Monoe',
+          spotifyId: 'sp-2',
+        ),
+        _historyRow(
+          'dl-3',
+          r'C:\Users\Ultim\Downloads\mornye\Moved\Ghost - Mystery Skulls.flac',
+          title: 'Ghost',
+          artist: 'Mystery Skulls',
+          spotifyId: 'sp-3',
+        ),
+      ]);
+
+      final entries = await parsePlaylistImportFile(
+        Uint8List.fromList(
+          utf8.encode(
+            '#EXTM3U\n'
+            'Mornye/Medicine - Sasuke Haraguchi.flac\n'
+            'C:/Users/Ultim/Downloads/mornye/Albums/Monoe/Undone/Undone - Monoe.m4a\n'
+            'Other/Ghost - Mystery Skulls.opus\n'
+            'Other/Missing.flac\n',
+          ),
+        ),
+        'Gems.m3u8',
+      );
+
+      final result = await matchPlaylistImport(
+        entries,
+        library,
+        history: history,
+      );
+
+      expect(result.matched, 3);
+      expect(
+        [
+          for (final track in result.tracks)
+            (track.id, track.name, track.source),
+        ],
+        [
+          ('dl-1', 'Medicine', 'deezer'),
+          ('dl-2', 'Undone', 'deezer'),
+          ('dl-3', 'Ghost', 'deezer'),
+          (entries[3].track.id, 'Missing', null),
         ],
       );
     },
