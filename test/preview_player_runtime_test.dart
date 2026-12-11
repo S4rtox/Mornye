@@ -390,6 +390,62 @@ void main() {
       );
     });
   });
+
+  group('on-demand lookup preview links', () {
+    const key = '$lookupPreviewScheme:search-track-1';
+
+    test('resolves through refresh, plays, and caches the URL', () async {
+      final deck = _PreviewDeck();
+      final runtime = MusicPlayerRuntime(
+        dependencies: PlaybackDependencies(createPreviewDeck: (_) => deck),
+      );
+      final container = previews(runtime);
+      final controller = container.read(previewPlayerProvider.notifier);
+      var lookups = 0;
+
+      Future<String?> refresh() async {
+        lookups++;
+        return 'https://example.com/looked-up.mp3';
+      }
+
+      await controller.play(key, refresh: refresh);
+      expect(lookups, 1);
+      expect(deck.calls, [
+        'positions',
+        'volume 1.0',
+        'network https://example.com/looked-up.mp3',
+        'resume',
+      ]);
+
+      await controller.stop();
+      await controller.play(key, refresh: refresh);
+      expect(lookups, 1);
+
+      container.dispose();
+      await Future<void>.delayed(Duration.zero);
+      await runtime.dispose();
+    });
+
+    test('marks unavailable when no metadata provider has a preview', () async {
+      final deck = _PreviewDeck();
+      final runtime = MusicPlayerRuntime(
+        dependencies: PlaybackDependencies(createPreviewDeck: (_) => deck),
+      );
+      final container = previews(runtime);
+      final controller = container.read(previewPlayerProvider.notifier);
+
+      await expectLater(
+        controller.play(key, refresh: () async => null),
+        throwsStateError,
+      );
+      expect(container.read(previewUnavailableLinksProvider), contains(key));
+      expect(container.read(previewPlayerProvider).isActive, isFalse);
+
+      container.dispose();
+      await Future<void>.delayed(Duration.zero);
+      await runtime.dispose();
+    });
+  });
 }
 
 class _PreviewDeck implements PlaybackDeck {

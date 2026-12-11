@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/models/track.dart';
+import 'package:mornye/providers/extension_provider.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/preview_player_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
@@ -42,15 +43,30 @@ class PreviewButton extends ConsumerWidget {
       ? IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap)
       : null;
 
-  Future<void> _onPressed(BuildContext context, WidgetRef ref) async {
-    if (!ref.read(previewPlayerProvider).isActiveUrl(track.previewUrl)) {
+  String? _previewKey(bool hasMetadataProvider) {
+    final direct = track.previewUrl?.trim() ?? '';
+    if (direct.isNotEmpty) return direct;
+    if (!hasMetadataProvider || track.name.trim().isEmpty) return null;
+    final id = track.id.trim();
+    final key = id.isNotEmpty
+        ? id
+        : '${track.name.trim()}|${track.artistName.trim()}';
+    return '$lookupPreviewScheme:$key';
+  }
+
+  Future<void> _onPressed(
+    BuildContext context,
+    WidgetRef ref,
+    String previewKey,
+  ) async {
+    if (!ref.read(previewPlayerProvider).isActiveUrl(previewKey)) {
       onPreview?.call();
     }
     try {
       await ref
           .read(previewPlayerProvider.notifier)
           .toggle(
-            track.previewUrl,
+            previewKey,
             refresh: () => ref.read(previewLinkRefreshProvider)(track),
           );
     } catch (_) {
@@ -119,20 +135,26 @@ class PreviewButton extends ConsumerWidget {
     final exclusive =
         isDesktopPlatform &&
         ref.watch(settingsProvider.select((s) => s.exclusiveOutput));
-    if (!track.hasPreview || exclusive) return const SizedBox.shrink();
+    final hasMetadataProvider = ref.watch(
+      extensionProvider.select(
+        (state) =>
+            state.extensions.any((e) => e.enabled && e.hasMetadataProvider),
+      ),
+    );
+    final previewKey = _previewKey(hasMetadataProvider);
+    if (previewKey == null || exclusive) return const SizedBox.shrink();
     // A link that did not play is not offered a second time.
     final unavailable = ref.watch(
       previewUnavailableLinksProvider.select(
-        (links) => links.contains(track.previewUrl?.trim()),
+        (links) => links.contains(previewKey),
       ),
     );
     if (unavailable) return const SizedBox.shrink();
 
     final status = ref.watch(
       previewPlayerProvider.select(
-        (state) => state.isActiveUrl(track.previewUrl)
-            ? state.status
-            : PreviewStatus.idle,
+        (state) =>
+            state.isActiveUrl(previewKey) ? state.status : PreviewStatus.idle,
       ),
     );
 
@@ -154,7 +176,7 @@ class PreviewButton extends ConsumerWidget {
           PreviewStatus.paused ||
           PreviewStatus.idle => context.l10n.previewPlay,
         },
-        onPressed: () => _onPressed(context, ref),
+        onPressed: () => _onPressed(context, ref, previewKey),
       );
     }
 
@@ -196,7 +218,7 @@ class PreviewButton extends ConsumerWidget {
       style: _style,
       icon: icon,
       tooltip: tooltip,
-      onPressed: () => _onPressed(context, ref),
+      onPressed: () => _onPressed(context, ref, previewKey),
     );
   }
 }

@@ -16,6 +16,12 @@ final _log = AppLogger('PreviewPlayer');
 /// The extension's `resolvePreview({id})` returns the URL.
 const deferredPreviewScheme = 'mornye-preview';
 
+/// Synthetic key for tracks that arrived without a `preview_url` and look one
+/// up on demand via [previewLinkRefreshProvider] when played.
+const lookupPreviewScheme = 'mornye-lookup';
+
+bool _isLookupPreview(String url) => url.startsWith('$lookupPreviewScheme:');
+
 Future<String> _playablePreviewUrl(String url) async {
   final link = Uri.tryParse(url);
   if (link == null || link.scheme != deferredPreviewScheme) return url;
@@ -333,7 +339,19 @@ class PreviewPlayerController extends Notifier<PreviewPlayerState> {
 
     final String source;
     try {
-      source = _refreshed[trimmed] ?? await _playablePreviewUrl(trimmed);
+      final cached = _refreshed[trimmed];
+      if (cached != null) {
+        source = cached;
+      } else if (_isLookupPreview(trimmed)) {
+        final link = refresh == null ? '' : (await refresh())?.trim() ?? '';
+        if (link.isEmpty) {
+          throw StateError('No enabled metadata provider returned a preview');
+        }
+        source = await _playablePreviewUrl(link);
+        _refreshed[trimmed] = source;
+      } else {
+        source = await _playablePreviewUrl(trimmed);
+      }
     } catch (e) {
       _log.w('Preview link could not be resolved: $e');
       // The extension answered that it has no preview for this song.

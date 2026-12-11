@@ -6,6 +6,7 @@ import 'package:material_3_expressive/material_3_expressive.dart';
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/models/settings.dart';
 import 'package:mornye/models/track.dart';
+import 'package:mornye/providers/extension_provider.dart';
 import 'package:mornye/providers/library_collections_provider.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/preview_player_provider.dart';
@@ -272,6 +273,60 @@ void main() {
       expect(findAppIcon(Icons.album_outlined), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'tracks without a direct preview URL show a preview button only when a metadata provider is enabled',
+    (tester) async {
+      Widget buildApp(List<Extension> extensions) => ProviderScope(
+        key: ValueKey(extensions.length),
+        overrides: [
+          currentMediaItemProvider.overrideWithBuild(
+            (ref, notifier) => Stream.value(null),
+          ),
+          playbackPlayingProvider.overrideWith((ref) => false),
+          extensionProvider.overrideWith(
+            () => _TestExtensionNotifier(extensions),
+          ),
+        ],
+        child: const MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(body: PreviewButton(track: sparseSearchTrack)),
+        ),
+      );
+
+      await tester.pumpWidget(buildApp(const []));
+      await tester.pump();
+      expect(findAppIcon(Icons.play_circle_outline_rounded), findsNothing);
+
+      await tester.pumpWidget(
+        buildApp(const [
+          Extension(
+            id: 'deezer',
+            name: 'deezer',
+            displayName: 'Deezer',
+            version: '1.0.0',
+            description: '',
+            enabled: true,
+            status: 'loaded',
+            hasMetadataProvider: true,
+          ),
+        ]),
+      );
+      await tester.pump();
+      expect(findAppIcon(Icons.play_circle_outline_rounded), findsOneWidget);
+    },
+  );
+}
+
+class _TestExtensionNotifier extends ExtensionNotifier {
+  _TestExtensionNotifier(this._extensions);
+
+  final List<Extension> _extensions;
+
+  @override
+  ExtensionState build() =>
+      ExtensionState(extensions: _extensions, isInitialized: true);
 }
 
 class _TestSettingsNotifier extends SettingsNotifier {
